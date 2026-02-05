@@ -5,7 +5,7 @@ import os
 import platform
 
 # --- CONFIGURATION ---
-SUBNET = "192.168.0" 
+SUBNET = "192.168" 
 RANGE_START = 1
 RANGE_END = 100 
 
@@ -16,15 +16,12 @@ def get_startup_info():
         return startupinfo
     return None
 
-# CHANGE: Removed verify_online(ip) function to speed up the 10s refresh cycle.
-# The ARP table entry itself is proof enough for attendance purposes.
-
 def ping_thread_task(ip):
     try:
         param = '-n' if platform.system().lower() == 'windows' else '-c'
         timeout_flag = '-w' if platform.system().lower() == 'windows' else '-W'
-        # CHANGE (Line 31): Reduced timeout to 50ms for faster 10s cycles
-        timeout_val = '50' if platform.system().lower() == 'windows' else '1'
+        # 100ms timeout allows roughly 10s scan time for 100 IPs
+        timeout_val = '100' if platform.system().lower() == 'windows' else '1'
         
         subprocess.call(
             ['ping', param, '1', timeout_flag, timeout_val, ip],
@@ -47,7 +44,7 @@ def ping_sweep():
         t.join()
 
 def get_active_devices():
-    # CHANGE (Line 52): Logic remains, but performance is improved by faster sweeps.
+    # Sweep
     ping_sweep()
     
     active_list = []
@@ -66,10 +63,7 @@ def get_active_devices():
             if matcher:
                 ip = matcher.group(1)
                 mac = matcher.group(2).replace("-", ":").upper()
-                
                 if ip.startswith(SUBNET):
-                    # CHANGE (Line 72): Removed 'if verify_online(ip)' check. 
-                    # If it's in the ARP table after a sweep, we count it as active.
                     active_list.append({'ip': ip, 'mac': mac})
                         
     except Exception as e:
