@@ -8,6 +8,9 @@ import db_manager as db
 import scanner
 from streamlit_autorefresh import st_autorefresh 
 
+import calendar
+import plotly.express as px # Requires: pip install plotly
+
 # --- SETUP & STATE ---
 st.set_page_config(page_title="AirMark Attendance", layout="wide", page_icon="📡")
 
@@ -79,7 +82,7 @@ if st.session_state.finalized_mode:
     tabs = ["✅ Final Report"]
     tab_final = st.tabs(tabs)[0]
 else:
-    tab1, tab2, tab5, tab3, tab4 = st.tabs(["📡 Live Session", "🛠️ Manage Students", "🏫 Manage Subjects", "📊 View Registry", "🚫 Blocklist"])
+    tab1, tab2, tab5, tab3, tab4, tab6 = st.tabs(["📡 Live Session", "🛠️ Manage Students", "🏫 Manage Subjects", "📊 View Registry", "🚫 Blocklist", "📈 Analytics" ])
 
 # ==========================================
 # FINAL REPORT VIEW (Post-Submission)
@@ -506,3 +509,182 @@ if not st.session_state.finalized_mode:
                         st.session_state[confirm_key] = True
                         st.rerun()
                 st.divider()
+
+
+
+# ==========================================
+# TAB 6: ANALYTICS & REPORTS
+# ==========================================
+if not st.session_state.finalized_mode:
+    
+    with tab6:
+        st.header("📊 Attendance Analytics")
+        
+        # 1. Load Data with Debugging
+        CSV_FILE = "attendance_master.csv"
+        
+        # Check if file exists
+        if not os.path.exists(CSV_FILE):
+            st.warning(f"⚠️ Data file '{CSV_FILE}' not found. Please run a session and save attendance first.")
+            st.stop() # Stop here if no file
+            
+        try:
+            df_master = pd.read_csv(CSV_FILE)
+            # Check if file is actually empty (has headers but no rows)
+            if df_master.empty:
+                st.info("ℹ️ The attendance file exists but contains no records yet.")
+                st.stop()
+                
+            # Convert Date
+            df_master['Date_Obj'] = pd.to_datetime(df_master['Date'])
+            
+        except Exception as e:
+            st.error(f"❌ Error reading data file: {e}")
+            st.stop()
+
+        # If we reached here, we have data!
+        # Sub-Tabs for Teacher vs Student View
+        sub_t1, sub_t2 = st.tabs(["👨‍🏫 Teacher Dashboard", "🎓 Student Portal"])
+
+        # --- TEACHER VIEW ---
+        with sub_t1:
+            c_filt1, c_filt2 = st.columns(2)
+            
+            # Subject Filter
+            # Handle case where Subject column might be missing or empty
+            if 'Subject' in df_master.columns:
+                sub_list = ["All"] + list(df_master['Subject'].unique())
+                sel_sub = c_filt1.selectbox("Filter by Subject", sub_list)
+            else:
+                sel_sub = "All"
+                c_filt1.warning("Subject column missing in CSV.")
+            
+            # Date Range Filter
+            try:
+                d_min = df_master['Date_Obj'].min().date()
+                d_max = df_master['Date_Obj'].max().date()
+                sel_dates = c_filt2.date_input("Date Range", [d_min, d_max])
+            except:
+                sel_dates = []
+                c_filt2.info("Date data invalid.")
+            
+            # Apply Filters
+            df_filt = df_master.copy()
+            if sel_sub != "All":
+                df_filt = df_filt[df_filt['Subject'] == sel_sub]
+            
+            if isinstance(sel_dates, list) and len(sel_dates) == 2:
+                df_filt = df_filt[
+                    (df_filt['Date_Obj'].dt.date >= sel_dates[0]) & 
+                    (df_filt['Date_Obj'].dt.date <= sel_dates[1])
+                ]
+
+            st.divider()
+
+            # Search Specific Student
+            search_q = st.text_input("🔍 Search Student (Name or Roll No)")
+            
+            if search_q:
+                # INDIVIDUAL STATS
+                res = df_filt[
+                    df_filt['Name'].str.contains(search_q, case=False, na=False) | 
+                    df_filt['Roll'].astype(str).str.contains(search_q, na=False)
+                ]
+                
+                if not res.empty:
+                    tot = len(res)
+                    pres = len(res[res['Status'] == 'Present'])
+                    pct = int((pres/tot)*100) if tot > 0 else 0
+                    
+                    k1, k2, k3 = st.columns(3)
+                    k1.metric("Total Sessions", tot)
+                    k2.metric("Present", pres)
+                    k3.metric("Attendance %", f"{pct}%", delta_color="normal" if pct > 75 else "inverse")
+                    
+                    st.dataframe(res[['Date', 'Time', 'Subject', 'Status']].sort_values('Date', ascending=False), use_container_width=True)
+                else:
+                    st.info("No records found for that search.")
+            
+            else:
+                # CLASS OVERVIEW
+                if not df_filt.empty:
+                    # 1. Overall Stats
+                    total_recs = len(df_filt)
+                    total_pres = len(df_filt[df_filt['Status'] == 'Present'])
+                    avg_att = int((total_pres/total_recs)*100) if total_recs > 0 else 0
+                    st.metric("Class Average Attendance", f"{avg_att}%")
+
+                    # 2. Chart: Attendance per Day
+                    # Check for Plotly
+                    try:
+                        daily = df_filt.groupby('Date')['Status'].apply(lambda x: (x == 'Present').sum()).reset_index(name='Present Count')
+                        daily['Total'] = df_filt.groupby('Date')['Status'].count().values
+                        
+                        fig = px.bar(daily, x='Date', y=['Present Count', 'Total'], barmode='group', title="Attendance Trends")
+                        st.plotly_chart(fig, use_container_width=True)
+                    except Exception as e:
+                        st.warning(f"Could not load chart: {e}")
+
+                    # 3. Detailed List
+                    st.subheader("📝 Session Details")
+                    days = sorted(df_filt['Date'].unique(), reverse=True)
+                    for d in days:
+                        d_data = df_filt[df_filt['Date'] == d]
+                        p_count = len(d_data[d_data['Status'] == 'Present'])
+                        
+                        with st.expander(f"{d} - Present: {p_count} / {len(d_data)}"):
+                            st.dataframe(d_data[['Name', 'Roll', 'Status', 'Time']], hide_index=True)
+                else:
+                    st.info("No data available for the selected filters.")
+
+        # --- STUDENT VIEW (Calendar) ---
+        with sub_t2:
+            st.info("Enter your details to see your visual attendance calendar.")
+            
+            col_s1, col_s2 = st.columns(2)
+            s_roll = col_s1.text_input("Enter Roll No")
+            s_sub = col_s2.selectbox("Select Subject", df_master['Subject'].unique(), key="s_cal_sub")
+
+            if s_roll:
+                my_recs = df_master[
+                    (df_master['Roll'].astype(str) == s_roll) & 
+                    (df_master['Subject'] == s_sub)
+                ]
+                
+                if not my_recs.empty:
+                    # Summary
+                    p = len(my_recs[my_recs['Status'] == 'Present'])
+                    t = len(my_recs)
+                    pc = int((p/t)*100)
+                    
+                    st.markdown(f"### Overall: **{pc}%** ({p}/{t})")
+                    if pc < 75: st.error("⚠️ Short Attendance (<75%)")
+                    else: st.success("✅ Good Standing")
+                    
+                    st.divider()
+                    
+                    # CALENDAR RENDERER
+                    st.write("### 📅 Attendance Calendar")
+                    
+                    # Selector for Month/Year
+                    now = datetime.date.today()
+                    c_m, c_y = st.columns(2)
+                    sel_m = c_m.selectbox("Month", range(1, 13), index=now.month-1)
+                    sel_y = c_y.number_input("Year", value=now.year)
+                    
+                    # Get Month Matrix
+                    cal = calendar.monthcalendar(sel_y, sel_m)
+                    
+                    # Custom Grid CSS
+                    st.markdown("""
+                    <style>
+                    .day-box { border: 1px solid #444; height: 80px; padding: 5px; border-radius: 5px; text-align: center; }
+                    .day-pres { background-color: rgba(0,255,0,0.2); border: 2px solid green; }
+                    .day-abs { background-color: rgba(255,0,0,0.2); border: 2px solid red; }
+                    .day-num { font-weight: bold; font-size: 1.1em; margin-bottom: 5px; }
+                    </style>
+                    """, unsafe_allow_html=True)
+                    
+                    # Render Grid
+                    cols = st.columns(7)
+                    days_header = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
