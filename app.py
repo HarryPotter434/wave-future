@@ -7,6 +7,8 @@ import os
 import db_manager as db
 import scanner
 from streamlit_autorefresh import st_autorefresh 
+import plotly.express as px
+import plotly.graph_objects as go
 
 import calendar
 import plotly.express as px # Requires: pip install plotly
@@ -43,7 +45,7 @@ if 'finalized_mode' not in st.session_state: st.session_state.finalized_mode = F
 if 'manual_overrides' not in st.session_state: st.session_state.manual_overrides = {}
 if 'final_report_data' not in st.session_state: st.session_state.final_report_data = None
 
-db.init_master_db()
+# db.init_master_db()
 
 # --- UTILS ---
 def validate_mac(mac):
@@ -389,6 +391,7 @@ if not st.session_state.finalized_mode:
 # ==========================================
 # TAB 2: MANAGE STUDENTS (Strict Validation)
 # ==========================================
+
 if not st.session_state.finalized_mode:
     with tab2:
         st.header("Manage Students")
@@ -396,20 +399,24 @@ if not st.session_state.finalized_mode:
         # ADD SECTION
         with st.expander("Add New Student", expanded=True):
             with st.form("add_std"):
-                c1, c2, c3 = st.columns(3)
+                c1, c2 = st.columns(2)
                 mac_in = c1.text_input("MAC (XX:XX:XX:XX:XX:XX)").upper().strip()
                 name_in = c2.text_input("Name")
+                
+                c3, c4 = st.columns(2)
                 roll_in = c3.text_input("Roll No (0-100)")
+                email_in = c4.text_input("Email (e.g., DE22..., CE23...)")
                 
                 if st.form_submit_button("Register"):
                     if not validate_mac(mac_in):
                         st.error("Invalid MAC Format!")
                     elif not validate_roll(roll_in):
                         st.error("Roll No must be 0-100.")
-                    elif not name_in:
-                        st.error("Name required.")
+                    elif not name_in or not email_in:
+                        st.error("Name and Email are required.")
                     else:
-                        suc, msg = db.register_student(mac_in, name_in, roll_in)
+                        # Pass the new email variable to the database manager
+                        suc, msg = db.register_student(mac_in, name_in, roll_in, email_in)
                         if suc: st.success(f"Registered {name_in}")
                         else: st.error(msg)
         
@@ -446,10 +453,6 @@ if not st.session_state.finalized_mode:
                         
                         # DELETE
                         if st.button("🗑️ Delete", key=f"del_{mac}"):
-                            # Use session state to show confirmation below? 
-                            # Streamlit popover closes on interaction. 
-                            # Simulating confirmation via a secondary check inside is hard.
-                            # We will rely on immediate action or a "Confirm Delete" checkbox pattern.
                             db.delete_student(mac)
                             st.rerun()
 
@@ -511,180 +514,237 @@ if not st.session_state.finalized_mode:
                 st.divider()
 
 
-
 # ==========================================
 # TAB 6: ANALYTICS & REPORTS
 # ==========================================
 if not st.session_state.finalized_mode:
-    
     with tab6:
-        st.header("📊 Attendance Analytics")
+        st.header("📊 Advanced Analytics & Insights")
         
-        # 1. Load Data with Debugging
-        CSV_FILE = "attendance_master.csv"
+        # 1. Load Data from Supabase
+        df_master = db.get_all_attendance_records()
         
-        # Check if file exists
-        if not os.path.exists(CSV_FILE):
-            st.warning(f"⚠️ Data file '{CSV_FILE}' not found. Please run a session and save attendance first.")
-            st.stop() # Stop here if no file
+        if df_master.empty:
+            st.info("ℹ️ No attendance records found in the database yet. Run a session and save attendance first.")
+            st.stop()
             
         try:
-            df_master = pd.read_csv(CSV_FILE)
-            # Check if file is actually empty (has headers but no rows)
-            if df_master.empty:
-                st.info("ℹ️ The attendance file exists but contains no records yet.")
-                st.stop()
-                
-            # Convert Date
             df_master['Date_Obj'] = pd.to_datetime(df_master['Date'])
-            
         except Exception as e:
-            st.error(f"❌ Error reading data file: {e}")
+            st.error(f"❌ Error processing date formats: {e}")
             st.stop()
 
-        # If we reached here, we have data!
-        # Sub-Tabs for Teacher vs Student View
-        sub_t1, sub_t2 = st.tabs(["👨‍🏫 Teacher Dashboard", "🎓 Student Portal"])
+        sub_t1, sub_t2 = st.tabs(["👨‍🏫 Faculty Dashboard", "🎓 Student Portal"])
 
-        # --- TEACHER VIEW ---
+        # ==========================================
+        # --- FACULTY VIEW ---
+        # ==========================================
         with sub_t1:
+            st.markdown("### 🎛️ Session Filters")
             c_filt1, c_filt2 = st.columns(2)
             
             # Subject Filter
-            # Handle case where Subject column might be missing or empty
-            if 'Subject' in df_master.columns:
-                sub_list = ["All"] + list(df_master['Subject'].unique())
-                sel_sub = c_filt1.selectbox("Filter by Subject", sub_list)
-            else:
-                sel_sub = "All"
-                c_filt1.warning("Subject column missing in CSV.")
+            sub_list = ["All Subjects"] + list(df_master['Subject'].dropna().unique())
+            sel_sub = c_filt1.selectbox("Target Subject", sub_list, label_visibility="collapsed")
             
             # Date Range Filter
-            try:
-                d_min = df_master['Date_Obj'].min().date()
-                d_max = df_master['Date_Obj'].max().date()
-                sel_dates = c_filt2.date_input("Date Range", [d_min, d_max])
-            except:
-                sel_dates = []
-                c_filt2.info("Date data invalid.")
+            d_min, d_max = df_master['Date_Obj'].min().date(), df_master['Date_Obj'].max().date()
+            sel_dates = c_filt2.date_input("Date Range", [d_min, d_max], label_visibility="collapsed")
             
             # Apply Filters
             df_filt = df_master.copy()
-            if sel_sub != "All":
+            if sel_sub != "All Subjects":
                 df_filt = df_filt[df_filt['Subject'] == sel_sub]
             
             if isinstance(sel_dates, list) and len(sel_dates) == 2:
-                df_filt = df_filt[
-                    (df_filt['Date_Obj'].dt.date >= sel_dates[0]) & 
-                    (df_filt['Date_Obj'].dt.date <= sel_dates[1])
-                ]
+                df_filt = df_filt[(df_filt['Date_Obj'].dt.date >= sel_dates[0]) & (df_filt['Date_Obj'].dt.date <= sel_dates[1])]
 
             st.divider()
 
-            # Search Specific Student
-            search_q = st.text_input("🔍 Search Student (Name or Roll No)")
-            
-            if search_q:
-                # INDIVIDUAL STATS
-                res = df_filt[
-                    df_filt['Name'].str.contains(search_q, case=False, na=False) | 
-                    df_filt['Roll'].astype(str).str.contains(search_q, na=False)
-                ]
+            if not df_filt.empty:
+                # --- KPI METRICS ---
+                total_sessions = df_filt['Date'].nunique()
+                total_records = len(df_filt)
+                total_present = len(df_filt[df_filt['Status'] == 'Present'])
+                avg_att = round((total_present / total_records) * 100, 1) if total_records > 0 else 0
+                unique_students = df_filt['MAC'].nunique()
+
+                st.markdown("### 📈 Top-Level Metrics")
+                k1, k2, k3, k4 = st.columns(4)
+                k1.metric("Total Sessions Conducted", total_sessions)
+                k2.metric("Unique Students Tracked", unique_students)
+                k3.metric("Overall Class Health", f"{avg_att}%", delta="Target: 75%", delta_color="off" if avg_att < 75 else "normal")
+                k4.metric("Total Pings Processed", total_records)
+
+                st.write("") # Spacer
+
+                # --- VISUALIZATIONS ---
+                v_col1, v_col2 = st.columns([2, 1])
+
+                with v_col1:
+                    # Daily Trend Area Chart
+                    daily_trend = df_filt.groupby('Date').apply(
+                        lambda x: (x['Status'] == 'Present').sum() / len(x) * 100
+                    ).reset_index(name='Attendance %')
+                    
+                    fig_trend = px.area(daily_trend, x='Date', y='Attendance %', 
+                                        title="Daily Attendance Trend (%)", 
+                                        markers=True, color_discrete_sequence=['#3a7bd5'])
+                    fig_trend.update_layout(yaxis_range=[0, 105], margin=dict(l=0, r=0, t=40, b=0))
+                    st.plotly_chart(fig_trend, use_container_width=True)
+
+                with v_col2:
+                    # Present vs Absent Donut Chart
+                    status_counts = df_filt['Status'].value_counts().reset_index()
+                    status_counts.columns = ['Status', 'Count']
+                    
+                    fig_pie = px.pie(status_counts, values='Count', names='Status', hole=0.6,
+                                     title="Overall Distribution",
+                                     color='Status', color_discrete_map={'Present': '#39d353', 'Absent': '#f85149', 'Suspicious': '#d29922'})
+                    fig_pie.update_traces(textinfo='percent', hoverinfo='label+value')
+                    fig_pie.update_layout(showlegend=False, margin=dict(l=0, r=0, t=40, b=0))
+                    
+                    # Add total center text
+                    fig_pie.add_annotation(x=0.5, y=0.5, text=f"{avg_att}%", font=dict(size=30, family='Helvetica Neue', color='#00d2ff'), showarrow=False)
+                    st.plotly_chart(fig_pie, use_container_width=True)
+
+                st.divider()
+
+                # --- AT-RISK STUDENTS ---
+                st.markdown("### ⚠️ Defaulters (Below 75%)")
+                student_stats = df_filt.groupby(['Roll', 'Name']).apply(
+                    lambda x: pd.Series({
+                        'Total Classes': len(x),
+                        'Attended': (x['Status'] == 'Present').sum(),
+                        'Attendance %': round((x['Status'] == 'Present').sum() / len(x) * 100, 1)
+                    })
+                ).reset_index()
                 
-                if not res.empty:
-                    tot = len(res)
-                    pres = len(res[res['Status'] == 'Present'])
-                    pct = int((pres/tot)*100) if tot > 0 else 0
-                    
-                    k1, k2, k3 = st.columns(3)
-                    k1.metric("Total Sessions", tot)
-                    k2.metric("Present", pres)
-                    k3.metric("Attendance %", f"{pct}%", delta_color="normal" if pct > 75 else "inverse")
-                    
-                    st.dataframe(res[['Date', 'Time', 'Subject', 'Status']].sort_values('Date', ascending=False), use_container_width=True)
+                at_risk = student_stats[student_stats['Attendance %'] < 75.0].sort_values('Attendance %')
+                if not at_risk.empty:
+                    st.dataframe(at_risk, use_container_width=True, hide_index=True)
                 else:
-                    st.info("No records found for that search.")
-            
+                    st.success("✅ Excellent! No students are currently below the 75% threshold.")
             else:
-                # CLASS OVERVIEW
-                if not df_filt.empty:
-                    # 1. Overall Stats
-                    total_recs = len(df_filt)
-                    total_pres = len(df_filt[df_filt['Status'] == 'Present'])
-                    avg_att = int((total_pres/total_recs)*100) if total_recs > 0 else 0
-                    st.metric("Class Average Attendance", f"{avg_att}%")
+                st.info("No data available for the selected filters.")
 
-                    # 2. Chart: Attendance per Day
-                    # Check for Plotly
-                    try:
-                        daily = df_filt.groupby('Date')['Status'].apply(lambda x: (x == 'Present').sum()).reset_index(name='Present Count')
-                        daily['Total'] = df_filt.groupby('Date')['Status'].count().values
-                        
-                        fig = px.bar(daily, x='Date', y=['Present Count', 'Total'], barmode='group', title="Attendance Trends")
-                        st.plotly_chart(fig, use_container_width=True)
-                    except Exception as e:
-                        st.warning(f"Could not load chart: {e}")
-
-                    # 3. Detailed List
-                    st.subheader("📝 Session Details")
-                    days = sorted(df_filt['Date'].unique(), reverse=True)
-                    for d in days:
-                        d_data = df_filt[df_filt['Date'] == d]
-                        p_count = len(d_data[d_data['Status'] == 'Present'])
-                        
-                        with st.expander(f"{d} - Present: {p_count} / {len(d_data)}"):
-                            st.dataframe(d_data[['Name', 'Roll', 'Status', 'Time']], hide_index=True)
-                else:
-                    st.info("No data available for the selected filters.")
-
-        # --- STUDENT VIEW (Calendar) ---
+        # ==========================================
+        # --- STUDENT VIEW (GitHub Style) ---
+        # ==========================================
         with sub_t2:
-            st.info("Enter your details to see your visual attendance calendar.")
+            st.markdown("### 🔍 Student Contribution Graph")
+            st.caption("Check your attendance footprint across the semester.")
             
-            col_s1, col_s2 = st.columns(2)
-            s_roll = col_s1.text_input("Enter Roll No")
-            s_sub = col_s2.selectbox("Select Subject", df_master['Subject'].unique(), key="s_cal_sub")
+            c_s1, c_s2 = st.columns([1, 2])
+            s_roll = c_s1.text_input("Enter Roll No", placeholder="e.g. 101")
+            s_sub = c_s2.selectbox("Select Subject", df_master['Subject'].dropna().unique(), key="s_cal_sub")
 
             if s_roll:
-                my_recs = df_master[
-                    (df_master['Roll'].astype(str) == s_roll) & 
-                    (df_master['Subject'] == s_sub)
-                ]
+                # Filter data for the specific subject
+                df_sub = df_master[df_master['Subject'] == s_sub].copy()
                 
-                if not my_recs.empty:
-                    # Summary
-                    p = len(my_recs[my_recs['Status'] == 'Present'])
-                    t = len(my_recs)
-                    pc = int((p/t)*100)
+                if df_sub.empty:
+                    st.warning("No sessions recorded for this subject yet.")
+                else:
+                    # Filter data for the specific student
+                    df_student = df_sub[df_sub['Roll'].astype(str) == s_roll.strip()]
                     
-                    st.markdown(f"### Overall: **{pc}%** ({p}/{t})")
-                    if pc < 75: st.error("⚠️ Short Attendance (<75%)")
-                    else: st.success("✅ Good Standing")
-                    
-                    st.divider()
-                    
-                    # CALENDAR RENDERER
-                    st.write("### 📅 Attendance Calendar")
-                    
-                    # Selector for Month/Year
-                    now = datetime.date.today()
-                    c_m, c_y = st.columns(2)
-                    sel_m = c_m.selectbox("Month", range(1, 13), index=now.month-1)
-                    sel_y = c_y.number_input("Year", value=now.year)
-                    
-                    # Get Month Matrix
-                    cal = calendar.monthcalendar(sel_y, sel_m)
-                    
-                    # Custom Grid CSS
-                    st.markdown("""
-                    <style>
-                    .day-box { border: 1px solid #444; height: 80px; padding: 5px; border-radius: 5px; text-align: center; }
-                    .day-pres { background-color: rgba(0,255,0,0.2); border: 2px solid green; }
-                    .day-abs { background-color: rgba(255,0,0,0.2); border: 2px solid red; }
-                    .day-num { font-weight: bold; font-size: 1.1em; margin-bottom: 5px; }
-                    </style>
-                    """, unsafe_allow_html=True)
-                    
-                    # Render Grid
-                    cols = st.columns(7)
-                    days_header = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                    if df_student.empty:
+                        st.error(f"No records found for Roll No {s_roll} in {s_sub}.")
+                    else:
+                        student_name = df_student['Name'].iloc[0]
+                        total = len(df_sub['Date_Obj'].unique()) # Total sessions that actually happened
+                        attended = len(df_student[df_student['Status'] == 'Present'])
+                        perc = round((attended / total) * 100, 1) if total > 0 else 0
+
+                        # Summary Header
+                        st.markdown(f"#### {student_name}'s Record")
+                        sc1, sc2, sc3 = st.columns(3)
+                        sc1.metric("Attendance Score", f"{perc}%")
+                        sc2.metric("Sessions Attended", f"{attended} / {total}")
+                        if perc >= 75: sc3.success("Status: Secure ✅")
+                        else: sc3.error("Status: At Risk ⚠️")
+                        
+                        st.write("") # Spacer
+
+                        # --- BUILD GITHUB HEATMAP (HTML/CSS) ---
+                        # 1. Determine Grid Range
+                        start_date = df_sub['Date_Obj'].min().date()
+                        end_date = df_sub['Date_Obj'].max().date()
+                        
+                        # Pad to start on a Monday and end on a Sunday
+                        start_date = start_date - datetime.timedelta(days=start_date.weekday())
+                        end_date = end_date + datetime.timedelta(days=6 - end_date.weekday())
+                        
+                        all_dates = pd.date_range(start_date, end_date)
+                        session_dates = set(df_sub['Date_Obj'].dt.date)
+                        student_status = dict(zip(df_student['Date_Obj'].dt.date, df_student['Status']))
+
+                        # 2. Inject CSS
+                        css = """
+                        <style>
+                        .gh-wrapper { display: flex; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+                        .gh-days { display: grid; grid-template-rows: repeat(7, 15px); gap: 4px; margin-right: 8px; font-size: 10px; color: #7d8590; text-align: right; line-height: 15px;}
+                        .gh-grid { display: grid; grid-template-rows: repeat(7, 15px); grid-auto-flow: column; gap: 4px; overflow-x: auto; padding-bottom: 10px;}
+                        .gh-cell { width: 15px; height: 15px; border-radius: 3px; cursor: crosshair; transition: transform 0.1s;}
+                        .gh-cell:hover { transform: scale(1.3); outline: 1px solid #000;}
+                        .bg-empty { background-color: #2e3036; opacity: 0.1; } /* Dates outside range */
+                        .bg-gray { background-color: #ebedf0; } /* No session */
+                        .bg-green { background-color: #39d353; } /* Present */
+                        .bg-red { background-color: #f85149; } /* Absent */
+                        
+                        /* Dark mode adjustments */
+                        @media (prefers-color-scheme: dark) {
+                            .bg-gray { background-color: #161b22; }
+                            .bg-empty { opacity: 0; }
+                        }
+                        </style>
+                        """
+
+                        # 3. Generate Grid Cells
+                        cells_html = ""
+                        for d in all_dates:
+                            date_val = d.date()
+                            
+                            # Case 1: Date is outside actual class timeline
+                            if date_val < df_sub['Date_Obj'].min().date() or date_val > df_sub['Date_Obj'].max().date():
+                                color_cls = "bg-empty"
+                                title = ""
+                            # Case 2: A session happened
+                            elif date_val in session_dates:
+                                stat = student_status.get(date_val, "Absent")
+                                color_cls = "bg-green" if stat == "Present" else "bg-red"
+                                title = f"{date_val.strftime('%b %d, %Y')} - {stat}"
+                            # Case 3: Inside timeline, but no session that day
+                            else:
+                                color_cls = "bg-gray"
+                                title = f"{date_val.strftime('%b %d, %Y')} - No Session"
+
+                            cells_html += f'<div class="gh-cell {color_cls}" title="{title}"></div>'
+
+                        # 4. Assemble HTML
+                        html = f"""
+                        {css}
+                        <div class="gh-wrapper">
+                            <div class="gh-days">
+                                <div>Mon</div><div></div><div>Wed</div><div></div><div>Fri</div><div></div><div></div>
+                            </div>
+                            <div class="gh-grid">
+                                {cells_html}
+                            </div>
+                        </div>
+                        <div style="font-size: 11px; color: #7d8590; margin-top: 10px; display: flex; align-items: center; gap: 5px;">
+                            <span>Less</span>
+                            <div class="gh-cell bg-gray"></div>
+                            <div class="gh-cell bg-red"></div>
+                            <div class="gh-cell bg-green"></div>
+                            <span>More</span>
+                        </div>
+                        """
+                        
+                        st.markdown(html, unsafe_allow_html=True)
+                        st.divider()
+                        
+                        # Detailed History Log
+                        with st.expander("Show Detailed History"):
+                            st.dataframe(df_student[['Date', 'Time', 'Status']].sort_values('Date', ascending=False), use_container_width=True, hide_index=True)
